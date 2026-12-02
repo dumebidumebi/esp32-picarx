@@ -1,0 +1,19 @@
+[Unit]
+Description=PiCar-X WebSocket driving controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/opt/picar-controller
+ExecStart=/usr/bin/python3 /opt/picar-controller/websocket_control_server.py --arm --max-power 20 --port 8000 --esp32-port 8001
+Restart=on-failure
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+KillSignal=SIGINT
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

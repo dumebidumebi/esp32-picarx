@@ -1,0 +1,55 @@
+PICAR OFFLINE MAC CONTROL
+=========================
+
+SAFETY: Put the rear wheels in the air for the first test. The receiver is
+armed at 20% maximum motor power. Keep a hand near the PiCar power switch.
+
+1. Turn on the PiCar and wait for the PiCar-Controller Wi-Fi network.
+
+2. On the Mac, join PiCar-Controller. Losing internet is expected: this is a
+   local network between the Mac, Raspberry Pi, and ESP32.
+
+3. Open Terminal and run this one-time setup command:
+
+   cd "/Users/chidumebinkata/Downloads/esp32 picar controller/esp32_picar_controller"
+   bash setup_mac_keyboard_control.sh
+
+   Enter the Pi SSH password when requested. sudo may request it again.
+
+4. Start the controller:
+
+   python3 mac_keyboard_controller.py
+
+5. Controls:
+
+   UP or W       short forward command
+   DOWN or S     short reverse command
+   LEFT or A     short left command
+   RIGHT or D    short right command
+   SPACE         emergency stop
+   Q             stop and exit
+
+Commands expire after 0.22 seconds. Holding a key relies on macOS key repeat.
+For the first test, tap keys briefly instead of holding them.
+
+VERIFY THE PI / ESP32
+---------------------
+
+SSH into the Pi:
+
+   ssh pi@192.168.50.1
+
+Check the car receiver:
+
+   systemctl status picar-controller.service --no-pager
+   journalctl -u picar-controller.service -b -n 40 --no-pager
+
+Check whether the ESP32 joined the hotspot:
+
+   ip neigh show dev wlan0
+
+The ESP32 previously received 192.168.50.171. Its address can change after a
+reboot. The temporary Pi receiver ignores ESP32 packets and accepts only the
+Mac keyboard controller, so the faulty joystick cannot move the car.
+
+If anything behaves incorrectly, press SPACE, then Q, then turn off the car.

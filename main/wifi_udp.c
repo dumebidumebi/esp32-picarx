@@ -39,7 +39,7 @@
 #define WIFI_CONNECTED_BIT BIT0
 
 // Name shown beside network messages in the serial monitor.
-static const char *TAG = "wifi_udp";
+static const char *TAG = "wifi_tcp";
 
 // Stores the FreeRTOS connection-status bits.
 static EventGroupHandle_t wifi_events;
@@ -125,7 +125,9 @@ static esp_err_t initialize_wifi(void)
             sizeof(wifi_config.sta.ssid));
     strlcpy((char *)wifi_config.sta.password, WIFI_PASSWORD,
             sizeof(wifi_config.sta.password));
-    wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
+    // The Pi hotspot currently advertises legacy WPA-PSK compatibility.
+    // Accept WPA or anything stronger instead of requiring WPA2-only.
+    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA_PSK;
 
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG,
                         "Could not select station mode");
@@ -134,12 +136,12 @@ static esp_err_t initialize_wifi(void)
     return esp_wifi_start();
 }
 
-// Open one IPv4 UDP socket aimed at the Raspberry Pi.
-static int create_udp_socket(struct sockaddr_in *destination)
+// Open one persistent TCP socket aimed at the Raspberry Pi.
+static int create_tcp_socket(struct sockaddr_in *destination)
 {
     memset(destination, 0, sizeof(*destination));
     destination->sin_family = AF_INET;
-    destination->sin_port = htons(PI_UDP_PORT);
+    destination->sin_port = htons(PI_TCP_PORT);
 
     // Convert the written IPv4 address into the binary form used by sockets.
     if (inet_pton(AF_INET, PI_IP_ADDRESS, &destination->sin_addr) != 1) {
@@ -147,15 +149,37 @@ static int create_udp_socket(struct sockaddr_in *destination)
         return -1;
     }
 
-    int socket_number = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    int socket_number = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     if (socket_number < 0) {
-        ESP_LOGE(TAG, "Could not create UDP socket: errno %d", errno);
+        ESP_LOGE(TAG, "Could not create TCP socket: errno %d", errno);
         return -1;
     }
 
-    ESP_LOGI(TAG, "Sending UDP readings to %s:%d",
-             PI_IP_ADDRESS, PI_UDP_PORT);
+    int enabled = 1;
+    setsockopt(socket_number, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
+    setsockopt(socket_number, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof(enabled));
+
+    if (connect(socket_number, (struct sockaddr *)destination,
+                sizeof(*destination)) < 0) {
+        ESP_LOGW(TAG, "TCP connect failed: errno %d", errno);
+        close(socket_number);
+        return -1;
+    }
+
+    ESP_LOGI(TAG, "TCP connected to %s:%d", PI_IP_ADDRESS, PI_TCP_PORT);
     return socket_number;
+}
+
+static bool send_all(int socket_number, const char *data, size_t length)
+{
+    size_t sent_total = 0;
+    while (sent_total < length) {
+        int sent = send(socket_number, data + sent_total,
+                        length - sent_total, 0);
+        if (sent <= 0) return false;
+        sent_total += (size_t)sent;
+    }
+    return true;
 }
 
 // Connect to Wi-Fi, receive joystick samples, and transmit JSON packets.
@@ -188,11 +212,7 @@ void wifi_udp_task(void *argument)
     xEventGroupWaitBits(wifi_events, WIFI_CONNECTED_BIT,
                         pdFALSE, pdTRUE, portMAX_DELAY);
 
-    int socket_number = create_udp_socket(&destination);
-    if (socket_number < 0) {
-        vTaskDelete(NULL);
-        return;
-    }
+    int socket_number = -1;
 
     while (1) {
         // Wait for the newest sample produced by joystick_task().
@@ -204,29 +224,35 @@ void wifi_udp_task(void *argument)
         xEventGroupWaitBits(wifi_events, WIFI_CONNECTED_BIT,
                             pdFALSE, pdTRUE, portMAX_DELAY);
 
+        if (socket_number < 0) {
+            socket_number = create_tcp_socket(&destination);
+            if (socket_number < 0) {
+                vTaskDelay(pdMS_TO_TICKS(500));
+                continue;
+            }
+        }
+
         // Build a human-readable JSON message for the Python receiver.
         int length = snprintf(
             packet, sizeof(packet),
-            "{\"sequence\":%lu,\"x\":%d,\"y\":%d,\"button\":%s,"
-            "\"direction\":\"%s\",\"uptime_ms\":%lld}",
+            "{\"sequence\":%lu,\"x\":%d,\"y\":%d,"
+            "\"direction\":\"%s\",\"uptime_ms\":%lld}\n",
             (unsigned long)sequence++, reading.raw_x, reading.raw_y,
-            reading.button_pressed ? "true" : "false",
             joystick_get_direction(&reading),
             (long long)(esp_timer_get_time() / 1000));
 
         if (length <= 0 || length >= (int)sizeof(packet)) {
-            ESP_LOGE(TAG, "UDP packet did not fit in the buffer");
+            ESP_LOGE(TAG, "TCP packet did not fit in the buffer");
             continue;
         }
 
-        int sent = sendto(socket_number, packet, length, 0,
-                          (struct sockaddr *)&destination,
-                          sizeof(destination));
-        if (sent < 0) {
-            ESP_LOGE(TAG, "UDP send failed: errno %d", errno);
+        if (!send_all(socket_number, packet, (size_t)length)) {
+            ESP_LOGW(TAG, "TCP connection lost: errno %d", errno);
+            close(socket_number);
+            socket_number = -1;
         }
 
-        // Ten network updates per second are smooth enough for a terminal demo.
-        vTaskDelay(pdMS_TO_TICKS(100));
+        // Send at 20 Hz for smooth control and a responsive watchdog.
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }

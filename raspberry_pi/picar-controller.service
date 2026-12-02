@@ -1,0 +1,19 @@
+[Unit]
+Description=ESP32 PiCar-X Fusion HAT controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/opt/picar-controller
+ExecStart=/usr/bin/python3 /opt/picar-controller/udp_receiver.py --arm --max-power 20
+Restart=on-failure
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+KillSignal=SIGINT
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

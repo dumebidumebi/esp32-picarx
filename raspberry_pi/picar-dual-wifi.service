@@ -1,0 +1,13 @@
+[Unit]
+Description=PiCar simultaneous upstream Wi-Fi and controller hotspot
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/picar-dual-wifi
+RemainAfterExit=yes
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
